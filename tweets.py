@@ -44,6 +44,18 @@ def _pluralize(word):
     return word + "s"
 
 
+def _article(word):
+    """'a' or 'an' for the word that follows it."""
+    return "an" if word[:1].lower() in "aeiou" else "a"
+
+
+def _join_and(items):
+    """['a', 'b', 'c'] -> 'a, b and c'."""
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
 def _packs_since(rows, cur_idx, cols):
     """Packs (summed quantity) opened since the most recent opening *before*
     cur_idx that had any of `cols` > 0, counting through the current opening.
@@ -87,9 +99,8 @@ def compose_pull_tweet(rows, card_rows):
     # several packs, so phrase it as "Opened a Vault and ripped N packs" rather
     # than pluralizing the product into "6 Vaults".
     if product in options.CONTAINER_PRODUCTS:
-        article = "an" if product[:1].lower() in "aeiou" else "a"
         pack_noun = "pack" if qty == 1 else "packs"
-        opener = f"Opened {article} {product} and ripped {qty} {pack_noun}{where}."
+        opener = f"Opened {_article(product)} {product} and ripped {qty} {pack_noun}{where}."
     else:
         pack_word = product if qty == 1 else _pluralize(product)
         opener = f"Ripped {qty} {pack_word}{where}."
@@ -118,8 +129,7 @@ def compose_pull_tweet(rows, card_rows):
             if cards:
                 who = f"We pulled {cards}"
             else:
-                article = "An" if label[:1].lower() in "aeiou" else "A"
-                who = f"{article} {label}"
+                who = f"{_article(label).capitalize()} {label}"
             story = f"BIG HIT!! {who}, our first {label} {when}"
         else:
             named = f" ({cards})" if cards else ""
@@ -141,6 +151,62 @@ def compose_pull_tweet(rows, card_rows):
         noun = "pack" if leader_packs == 1 else "packs"
         parts.append(f"That's now {leader_packs} {noun} with a leader "
                      f"in {cur['set_name']}.")
+
+    return _cap("\n\n".join(parts))
+
+
+def compose_batch_tweet(batch_rows, cards_by_id):
+    """Build one tweet for a multi-set purchase logged in a single submit.
+
+    batch_rows: the openings rows from that submit, in set-line order; they
+    share product and location. cards_by_id: {opening_id: [(rarity_label,
+    card_name), ...]}. Drought counts are per set, so they're left out here;
+    the tweet names the sets and headlines the rarest hit across all of them.
+    """
+    first = batch_rows[0]
+    product = first["product"] or "pack"
+    where = f" from {first['location']}" if first.get("location") else ""
+
+    # Merge any repeated set so "3 Origins and 2 Origins" reads as 5 Origins.
+    per_set = {}
+    for r in batch_rows:
+        per_set[r["set_name"]] = per_set.get(r["set_name"], 0) + (r["quantity"] or 0)
+    total = sum(per_set.values())
+    sets_list = _join_and([f"{q} {s}" for s, q in per_set.items()])
+    pack_noun = "pack" if total == 1 else "packs"
+
+    if product in options.CONTAINER_PRODUCTS:
+        opener = (f"Opened {_article(product)} {product} and ripped "
+                  f"{sets_list} {pack_noun}{where}.")
+    else:
+        opener = f"Ripped {sets_list} {pack_noun}{where}."
+    parts = [f"Pack pulls! {opener}"]
+
+    totals = {c: sum((r[c] or 0) for r in batch_rows) for c in NOTABLE_COLS}
+    notable = sorted((c for c in NOTABLE_COLS if totals[c] > 0),
+                     key=lambda c: _RANK[c], reverse=True)
+
+    if not notable:
+        parts.append("No notable hits this time.")
+    else:
+        head = notable[0]
+        src = next(r for r in batch_rows if (r[head] or 0) > 0)
+        names = [name for (lbl, name) in cards_by_id.get(src["id"], [])
+                 if lbl == _ORIG_LABEL[head]]
+        what = f"{_article(src['set_name'])} {src['set_name']} {_LABEL[head]}"
+        hit = f"{names[0]}, {what}" if names else what
+
+        if head in BIG_HIT_COLS:
+            story = f"BIG HIT!! We pulled {hit}!"
+        else:
+            story = f"Best hit: {hit}."
+
+        # List every notable hit when there's more than the one headlined.
+        if len(notable) > 1 or totals[head] > 1:
+            summary = ", ".join(f"{totals[c]} {_hit_label(c, totals[c])}"
+                                for c in notable)
+            story = f"Pulled: {summary}.\n{story}"
+        parts.append(story)
 
     return _cap("\n\n".join(parts))
 

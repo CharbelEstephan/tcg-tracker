@@ -186,6 +186,22 @@
   .named-cards { gap: 8px; }
   .named-cards > label { text-transform: none; letter-spacing: 0; font-size: 12px; color: var(--accent-2); font-weight: 600; }
   .named-list { display: flex; flex-direction: column; gap: 8px; }
+  /* Multi-set pulls: one bordered line per set, each with its own hits. */
+  .sub-row { display: flex; justify-content: space-between; align-items: center; }
+  .chip { text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 999px; color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
+  .set-lines { grid-column: span 3; display: flex; flex-direction: column; gap: 12px; }
+  .set-line { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, 0.02); }
+  .set-line-head { display: flex; align-items: center; gap: 10px; }
+  .set-line-title { font-size: 13px; font-weight: 600; color: var(--muted); }
+  .set-line-head .line-rm { margin-left: auto; }
+  .set-line-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; align-items: end; }
+  .set-line-grid .check { padding-bottom: 10px; }
+  .set-line .hint { margin-top: -6px; }
+  .line-hits { display: flex; flex-direction: column; gap: 12px; }
+  .ghost-btn { font: inherit; font-size: 13px; align-self: flex-start; padding: 2px 0; background: none; border: 0; color: var(--accent); cursor: pointer; }
+  .ghost-btn:hover { filter: brightness(1.2); }
+  .add-line { grid-column: span 3; font: inherit; font-weight: 500; padding: 10px; border: 1px dashed var(--line-strong); border-radius: 10px; background: none; color: var(--muted); cursor: pointer; transition: color .12s, border-color .12s; }
+  .add-line:hover { color: var(--ink); border-color: var(--accent); }
   .pity { color: var(--gold); font-weight: 700; font-size: 11px; padding: 3px 10px; border-radius: 999px; background: rgba(245, 185, 66, 0.14); box-shadow: inset 0 0 0 1px rgba(245, 185, 66, 0.3); }
   .leader { font-weight: 500; }
   .doms { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
@@ -204,7 +220,7 @@
   .dom-fury  { --dc: var(--d-fury); }
   .dom-mind  { --dc: var(--d-mind); }
   .dom-order { --dc: var(--d-order); }
-  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } .field.wide, .sub { grid-column: span 1; } }
+  @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } .field.wide, .sub, .set-lines, .add-line { grid-column: span 1; } .set-line-grid { grid-template-columns: 1fr; } }
   @media (max-width: 640px) { .hits { grid-column: span 1; grid-template-columns: repeat(2, 1fr); } .tabs { overflow-x: auto; } }
 </style>
 </head>
@@ -463,20 +479,6 @@
       </div>
 
       <div class="field">
-        <label for="quantity">Quantity (packs) <span class="req">*</span></label>
-        <input type="number" id="quantity" name="quantity" min="1" value="1" required>
-        <p class="hint">Number of packs, not containers &mdash; a Vault is 6.</p>
-      </div>
-
-      <div class="field">
-        <label for="set_name">Set <span class="req">*</span></label>
-        <select id="set_name" name="set_name" required>
-          <option value="">&mdash;</option>
-          {% for v in sets %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
-        </select>
-      </div>
-
-      <div class="field">
         <label for="pull_location">Location</label>
         <input list="l_pull_location" id="pull_location" name="location">
         <datalist id="l_pull_location">
@@ -493,37 +495,76 @@
         </datalist>
       </div>
 
-      <div class="field check">
-        <input type="checkbox" id="is_pity" name="is_pity">
-        <label for="is_pity">Pity Pack</label>
-      </div>
+      <p class="sub sub-row">Sets in this purchase <span class="chip" id="pack-total"></span></p>
 
-      <p class="sub">Hits</p>
+      <!-- One set line per set in the purchase; each becomes its own openings
+           row. Lines are stamped from #set-line-tpl below by the script. -->
+      <div class="set-lines" id="set-lines"></div>
 
-      <div class="hits">
-        {% for col, label in hit_types %}
-        <div class="field">
-          <label for="{{ col }}">{{ label }}</label>
-          <input type="number" id="{{ col }}" name="{{ col }}" min="0" value="0">
-        </div>
-        {% endfor %}
-      </div>
-
-      {% for col, label in named_hit_types %}
-      <div class="named-cards field wide" data-count="{{ col }}" hidden>
-        <label>{{ label }} pulled &mdash; name each card</label>
-        <div class="named-list" data-name="card_{{ col }}"></div>
-      </div>
-      {% endfor %}
+      <button type="button" class="add-line" id="add-line">+ Add another set</button>
 
       <div class="field wide">
         <label for="pull_notes">Notes</label>
-        <textarea id="pull_notes" name="notes" rows="2"></textarea>
+        <textarea id="pull_notes" name="notes" rows="2" placeholder="Applies to every set line"></textarea>
       </div>
 
     </div>
     <button type="submit">Log opening</button>
   </form>
+
+  <!-- Set line template. __i__ is swapped for a unique line number, so every
+       field posts as lines-<n>-<column> and the server can group them back. -->
+  <template id="set-line-tpl">
+    <div class="set-line">
+      <div class="set-line-head">
+        <span class="set-line-title">Set line <span class="line-num"></span></span>
+        <span class="chip line-chip" hidden></span>
+        <button type="button" class="del line-rm" aria-label="Remove set line">&times;</button>
+      </div>
+
+      <div class="set-line-grid">
+        <div class="field">
+          <label for="lines-__i__-set_name">Set <span class="req">*</span></label>
+          <select id="lines-__i__-set_name" name="lines-__i__-set_name" required>
+            <option value="">&mdash;</option>
+            {% for v in sets %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="lines-__i__-quantity">Quantity (packs) <span class="req">*</span></label>
+          <input type="number" class="line-qty" id="lines-__i__-quantity" name="lines-__i__-quantity" min="1" value="1" required>
+        </div>
+
+        <div class="field check">
+          <input type="checkbox" id="lines-__i__-is_pity" name="lines-__i__-is_pity">
+          <label for="lines-__i__-is_pity">Pity Pack</label>
+        </div>
+      </div>
+      <p class="hint">Number of packs, not containers. A Vault is 6.</p>
+
+      <button type="button" class="ghost-btn hits-toggle">Add hits</button>
+
+      <div class="line-hits" hidden>
+        <div class="hits">
+          {% for col, label in hit_types %}
+          <div class="field">
+            <label for="lines-__i__-{{ col }}">{{ label }}</label>
+            <input type="number" id="lines-__i__-{{ col }}" name="lines-__i__-{{ col }}" min="0" value="0"
+                   {% if col in total_hit_cols %}data-notable{% endif %}>
+          </div>
+          {% endfor %}
+        </div>
+
+        {% for col, label in named_hit_types %}
+        <div class="named-cards field wide" data-count="lines-__i__-{{ col }}" hidden>
+          <label>{{ label }} pulled &mdash; name each card</label>
+          <div class="named-list" data-name="lines-__i__-card_{{ col }}"></div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </template>
 
   <h2>Recent</h2>
   <table>
@@ -716,30 +757,91 @@
   // Per-card name capture. Each named hit type (Alt Art up on pulls, SP Rare up
   // on boxes) shows one text box per card counted, so a specific premium pull
   // can be named and later looked up in Grafana's chase log. Values already
-  // typed are preserved when the count changes.
-  document.querySelectorAll('.named-cards').forEach(function (section) {
-    const countInput = document.getElementById(section.dataset.count);
-    const list = section.querySelector('.named-list');
-    if (!countInput || !list) return;
-    const fieldName = list.dataset.name;
-    function render() {
-      const n = Math.max(0, parseInt(countInput.value, 10) || 0);
-      section.hidden = n === 0;
-      const existing = Array.from(list.querySelectorAll('input')).map(i => i.value);
-      list.innerHTML = '';
-      for (let i = 0; i < n; i++) {
-        const inp = document.createElement('input');
-        inp.type = 'text';
-        inp.name = fieldName;
-        inp.placeholder = 'Card name (optional)';
-        if (existing[i]) inp.value = existing[i];
-        list.appendChild(inp);
+  // typed are preserved when the count changes. Takes a root so set lines added
+  // after load can wire up their own sections.
+  function wireNamedCards(root) {
+    root.querySelectorAll('.named-cards').forEach(function (section) {
+      const countInput = document.getElementById(section.dataset.count);
+      const list = section.querySelector('.named-list');
+      if (!countInput || !list) return;
+      const fieldName = list.dataset.name;
+      function render() {
+        const n = Math.max(0, parseInt(countInput.value, 10) || 0);
+        section.hidden = n === 0;
+        const existing = Array.from(list.querySelectorAll('input')).map(i => i.value);
+        list.innerHTML = '';
+        for (let i = 0; i < n; i++) {
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.name = fieldName;
+          inp.placeholder = 'Card name (optional)';
+          if (existing[i]) inp.value = existing[i];
+          list.appendChild(inp);
+        }
       }
-    }
-    countInput.addEventListener('input', render);
-    countInput.addEventListener('change', render);
-    render();
-  });
+      countInput.addEventListener('input', render);
+      countInput.addEventListener('change', render);
+      render();
+    });
+  }
+  wireNamedCards(document);
+
+  // Multi-set pulls. Each set line is stamped from #set-line-tpl with a unique
+  // number in place of __i__, so its fields post as lines-<n>-<column>. Numbers
+  // only ever go up (removing a line leaves a gap), which keeps ids unique.
+  const setLines = document.getElementById('set-lines');
+  const lineTpl = document.getElementById('set-line-tpl');
+  let nextLine = 0;
+
+  function syncSetLines() {
+    const lines = setLines.querySelectorAll('.set-line');
+    let packs = 0;
+    lines.forEach(function (line, k) {
+      line.querySelector('.line-num').textContent = k + 1;
+      line.querySelector('.line-rm').hidden = lines.length === 1;
+      packs += parseInt(line.querySelector('.line-qty').value, 10) || 0;
+      // Notable hits leave out Rare and Leader, like the recent-openings total.
+      let hits = 0;
+      line.querySelectorAll('input[data-notable]').forEach(function (inp) {
+        hits += parseInt(inp.value, 10) || 0;
+      });
+      const chip = line.querySelector('.line-chip');
+      chip.hidden = hits === 0;
+      chip.textContent = hits + ' notable hit' + (hits === 1 ? '' : 's');
+    });
+    document.getElementById('pack-total').textContent =
+      packs + ' pack' + (packs === 1 ? '' : 's') + ' across ' +
+      lines.length + ' set' + (lines.length === 1 ? '' : 's');
+  }
+
+  function addSetLine() {
+    const holder = document.createElement('div');
+    holder.innerHTML = lineTpl.innerHTML.replace(/__i__/g, nextLine++).trim();
+    const line = holder.firstElementChild;
+    setLines.appendChild(line);
+    wireNamedCards(line);
+
+    const toggle = line.querySelector('.hits-toggle');
+    const body = line.querySelector('.line-hits');
+    toggle.addEventListener('click', function () {
+      body.hidden = !body.hidden;
+      toggle.textContent = body.hidden ? 'Add hits' : 'Hide hits';
+    });
+    line.querySelector('.line-rm').addEventListener('click', function () {
+      line.remove();
+      syncSetLines();
+    });
+    line.addEventListener('input', syncSetLines);
+    syncSetLines();
+    return line;
+  }
+
+  if (setLines && lineTpl) {
+    document.getElementById('add-line').addEventListener('click', function () {
+      addSetLine().querySelector('select').focus();
+    });
+    addSetLine();
+  }
 
   // Client-side tab switch: show one panel, hide the other. No framework.
   // The active panel id is mirrored into location.hash so it survives a page

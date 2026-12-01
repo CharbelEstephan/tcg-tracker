@@ -1,4 +1,5 @@
 import os
+import re
 import hmac
 from collections import Counter, defaultdict
 from datetime import date, timedelta
@@ -279,15 +280,16 @@ def blank_to_none(value):
     return value or None
 
 
-def collect_card_names(form, named_types):
+def collect_card_names(form, named_types, prefix=""):
     """Gather the per-card name inputs for the given named hit types.
 
     Each named hit type renders one text input per card pulled, all sharing the
-    name ``card_<column>``. Returns a list of (rarity_label, card_name) for
-    every non-blank name entered, ready to insert one row per card."""
+    name ``<prefix>card_<column>`` (the prefix scopes them to one pull set
+    line). Returns a list of (rarity_label, card_name) for every non-blank name
+    entered, ready to insert one row per card."""
     rows = []
     for col, label in named_types:
-        for raw in form.getlist(f"card_{col}"):
+        for raw in form.getlist(f"{prefix}card_{col}"):
             name = (raw or "").strip()
             if name:
                 rows.append((label, name))
@@ -339,6 +341,7 @@ def riftbound():
         winrate=round(100 * wins / total, 1) if total else None,
         products=options.PRODUCTS,
         hit_types=options.HIT_TYPES,
+        total_hit_cols=[c for c, _ in options.TOTAL_HIT_TYPES],
         named_hit_types=options.NAMED_HIT_TYPES,
         sets=get_pull_sets(),
         pull_locations=get_distinct_openings("location"),
@@ -518,53 +521,103 @@ def _cards_for_opening(opening_id):
             return [(r[0], r[1]) for r in cur.fetchall()]
 
 
-def maybe_tweet_pull(opening_id):
-    """Compose and post the pull tweet. Never raises and never blocks logging.
-    Returns (ok, info) so the caller can surface the result to the user."""
+def _send_pull_tweet(what, compose):
+    """Compose (via the given callable) and post a pull tweet. Never raises and
+    never blocks logging. Returns (ok, info) so the caller can surface it."""
     try:
-        rows = _openings_ordered_for_tweet()
-        ids = [r["id"] for r in rows]
-        if opening_id not in ids:
+        text = compose()
+        if text is None:
             return False, "opening not found"
-        idx = ids.index(opening_id)
-        text = tweets.compose_pull_tweet(rows[:idx + 1],
-                                         _cards_for_opening(opening_id))
         ok, info = tweets.post_tweet(text)
         # Log a failure at WARNING so the reason shows in Render — gunicorn
         # drops app.logger INFO lines, which is why skips looked invisible.
         log = app.logger.info if ok else app.logger.warning
-        log("Pull tweet for opening %s: %s (%s)", opening_id,
+        log("Pull tweet for %s: %s (%s)", what,
             "posted" if ok else "not sent", info)
         return ok, info
     except Exception as e:  # noqa: BLE001 - report any failure, never raise
-        app.logger.exception("Pull tweet failed for opening %s", opening_id)
+        app.logger.exception("Pull tweet failed for %s", what)
         return False, str(e)
+
+
+def maybe_tweet_pull(opening_id):
+    """Tweet a single-set opening, with the drought lines worked out from
+    every opening logged up to and including it."""
+    def compose():
+        rows = _openings_ordered_for_tweet()
+        ids = [r["id"] for r in rows]
+        if opening_id not in ids:
+            return None
+        idx = ids.index(opening_id)
+        return tweets.compose_pull_tweet(rows[:idx + 1],
+                                         _cards_for_opening(opening_id))
+    return _send_pull_tweet(f"opening {opening_id}", compose)
+
+
+def maybe_tweet_batch(opening_ids):
+    """Tweet once for a multi-set purchase logged in one submit, instead of
+    once per set line."""
+    def compose():
+        by_id = {r["id"]: r for r in _openings_ordered_for_tweet()}
+        batch = [by_id[i] for i in opening_ids if i in by_id]
+        if not batch:
+            return None
+        cards = {i: _cards_for_opening(i) for i in opening_ids}
+        return tweets.compose_batch_tweet(batch, cards)
+    return _send_pull_tweet(f"openings {opening_ids}", compose)
+
+
+# A pull set line's fields post as lines-<n>-<column>; the set select marks
+# which line numbers exist (removed lines leave gaps, so don't assume 0..n).
+_LINE_SET_KEY = re.compile(r"^lines-(\d+)-set_name$")
+
+
+def pull_line_prefixes(form):
+    nums = sorted(int(m.group(1)) for m in map(_LINE_SET_KEY.match, form) if m)
+    return [f"lines-{n}-" for n in nums]
 
 
 @app.route("/pulls", methods=["POST"])
 def add_pull():
     f = request.form
 
-    row = {
-        "acquired_on": f["acquired_on"],
-        "product":     f["product"].strip(),
-        "quantity":    int(f["quantity"]),
-        "set_name":    f["set_name"].strip(),
-        "is_pity":     f.get("is_pity") == "on",
-        **{col: int(f.get(col) or 0) for col, _ in options.HIT_TYPES},
-        "location":    blank_to_none(f.get("location")),
-        "opened_by":   blank_to_none(f.get("opened_by")),
-        "notes":       blank_to_none(f.get("notes")),
-    }
-    card_rows = collect_card_names(f, options.NAMED_HIT_TYPES)
+    # Date, product, location, opener and notes are shared by the whole
+    # purchase; set, quantity, pity and hits come from each set line, and each
+    # line becomes its own openings row so per-set rates stay correct.
+    lines = []
+    for p in pull_line_prefixes(f):
+        set_name = (f.get(f"{p}set_name") or "").strip()
+        if not set_name:
+            continue
+        row = {
+            "acquired_on": f["acquired_on"],
+            "product":     f["product"].strip(),
+            "quantity":    int(f.get(f"{p}quantity") or 1),
+            "set_name":    set_name,
+            "is_pity":     f.get(f"{p}is_pity") == "on",
+            **{col: int(f.get(f"{p}{col}") or 0) for col, _ in options.HIT_TYPES},
+            "location":    blank_to_none(f.get("location")),
+            "opened_by":   blank_to_none(f.get("opened_by")),
+            "notes":       blank_to_none(f.get("notes")),
+        }
+        lines.append((row, collect_card_names(f, options.NAMED_HIT_TYPES, p)))
 
+    if not lines:
+        flash("Add at least one set line with a set picked.", "error")
+        return redirect(url_for("riftbound", _anchor="tab-pulls"))
+
+    opening_ids = []
     with get_conn() as conn:
         with conn.cursor() as cur:
-            opening_id = _insert_with_cards(cur, "openings", row,
-                                            "opening_cards", "opening_id",
-                                            card_rows)
+            for row, card_rows in lines:
+                opening_ids.append(_insert_with_cards(
+                    cur, "openings", row, "opening_cards", "opening_id",
+                    card_rows))
 
-    ok, info = maybe_tweet_pull(opening_id)
+    if len(opening_ids) == 1:
+        ok, info = maybe_tweet_pull(opening_ids[0])
+    else:
+        ok, info = maybe_tweet_batch(opening_ids)
     # Only surface a tweet banner when the feature is actually turned on, so a
     # tracker running with tweets off stays quiet.
     if tweets.tweet_enabled():
