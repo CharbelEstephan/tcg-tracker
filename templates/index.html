@@ -202,6 +202,14 @@
   .ghost-btn:hover { filter: brightness(1.2); }
   .add-line { grid-column: span 3; font: inherit; font-weight: 500; padding: 10px; border: 1px dashed var(--line-strong); border-radius: 10px; background: none; color: var(--muted); cursor: pointer; transition: color .12s, border-color .12s; }
   .add-line:hover { color: var(--ink); border-color: var(--accent); }
+  /* Editing a logged pull: banner above the form, highlighted row below. */
+  .edit-banner { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 14px; margin-bottom: 16px; border-radius: 10px; font-size: 13.5px; color: var(--gold); background: rgba(245, 185, 66, 0.12); box-shadow: inset 0 0 0 1px rgba(245, 185, 66, 0.3); }
+  .edit-banner a { color: var(--ink); font-weight: 500; }
+  .row-actions { white-space: nowrap; }
+  .row-actions form { display: inline; }
+  .edit-link { color: var(--faint); text-decoration: none; padding: 4px 6px; border-radius: 6px; font-size: 15px; transition: color .12s, background .12s; }
+  .edit-link:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  tr.editing td { background: rgba(245, 185, 66, 0.08); }
   .pity { color: var(--gold); font-weight: 700; font-size: 11px; padding: 3px 10px; border-radius: 999px; background: rgba(245, 185, 66, 0.14); box-shadow: inset 0 0 0 1px rgba(245, 185, 66, 0.3); }
   .leader { font-weight: 500; }
   .doms { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
@@ -459,28 +467,39 @@
 
   {% with msgs = get_flashed_messages(with_categories=true) %}
     {% for cat, msg in msgs %}
-      <div class="flash flash-{{ 'ok' if cat == 'tweet_ok' else 'err' }}">{{ msg }}</div>
+      <div class="flash flash-{{ 'ok' if cat in ('tweet_ok', 'ok') else 'err' }}">{{ msg }}</div>
     {% endfor %}
   {% endwith %}
 
-  <form class="card" method="post" action="/pulls">
+  {% set ep = edit_pull %}
+  {% if ep %}
+  <div class="edit-banner">
+    Editing the {{ ep.set_name }} pull from {{ ep.acquired_on }}. Saving won't tweet.
+    <a href="{{ url_for('riftbound', _anchor='tab-pulls') }}">Cancel</a>
+  </div>
+  {% endif %}
+
+  <form class="card" method="post"
+        action="{{ url_for('edit_pull', opening_id=ep.id) if ep else '/pulls' }}">
     <div class="grid">
 
       <div class="field">
         <label for="acquired_on">Date <span class="req">*</span></label>
-        <input type="date" id="acquired_on" name="acquired_on" required value="{{ today }}">
+        <input type="date" id="acquired_on" name="acquired_on" required
+               value="{{ ep.acquired_on if ep else today }}" {% if ep %}data-keep{% endif %}>
       </div>
 
       <div class="field">
         <label for="product">Product <span class="req">*</span></label>
         <select id="product" name="product" required>
-          {% for p in products %}<option value="{{ p }}">{{ p }}</option>{% endfor %}
+          {% for p in products %}<option value="{{ p }}" {% if ep and ep.product == p %}selected{% endif %}>{{ p }}</option>{% endfor %}
         </select>
       </div>
 
       <div class="field">
         <label for="pull_location">Location</label>
-        <input list="l_pull_location" id="pull_location" name="location">
+        <input list="l_pull_location" id="pull_location" name="location"
+               value="{{ ep.location or '' if ep else '' }}">
         <datalist id="l_pull_location">
           {% for v in pull_locations %}<option value="{{ v }}">{% endfor %}
         </datalist>
@@ -489,7 +508,8 @@
       <div class="field">
         <label for="opened_by">Opened / bought for me</label>
         <input list="l_opened_by" id="opened_by" name="opened_by"
-               placeholder="Who opened or bought it">
+               placeholder="Who opened or bought it"
+               value="{{ ep.opened_by or '' if ep else '' }}">
         <datalist id="l_opened_by">
           {% for v in pull_openers %}<option value="{{ v }}">{% endfor %}
         </datalist>
@@ -501,15 +521,17 @@
            row. Lines are stamped from #set-line-tpl below by the script. -->
       <div class="set-lines" id="set-lines"></div>
 
+      {% if not ep %}
       <button type="button" class="add-line" id="add-line">+ Add another set</button>
+      {% endif %}
 
       <div class="field wide">
         <label for="pull_notes">Notes</label>
-        <textarea id="pull_notes" name="notes" rows="2" placeholder="Applies to every set line"></textarea>
+        <textarea id="pull_notes" name="notes" rows="2" placeholder="Applies to every set line">{{ ep.notes or '' if ep else '' }}</textarea>
       </div>
 
     </div>
-    <button type="submit">Log opening</button>
+    <button type="submit">{{ 'Save changes' if ep else 'Log opening' }}</button>
   </form>
 
   <!-- Set line template. __i__ is swapped for a unique line number, so every
@@ -573,7 +595,7 @@
       <th>Hits</th><th>By</th><th>Pity</th><th></th>
     </tr>
     {% for o in recent_openings %}
-    <tr>
+    <tr {% if ep and ep.id == o.id %}class="editing"{% endif %}>
       <td>{{ o.acquired_on }}</td>
       <td>{{ o.product }}</td>
       <td>{{ o.quantity }}</td>
@@ -581,7 +603,9 @@
       <td>{{ o.total_hits }}</td>
       <td>{{ o.opened_by or '—' }}</td>
       <td>{% if o.is_pity %}<span class="pity">Pity</span>{% else %}&mdash;{% endif %}</td>
-      <td>
+      <td class="row-actions">
+        <a class="edit-link" href="{{ url_for('riftbound', edit_pull=o.id, _anchor='tab-pulls') }}"
+           title="Edit this opening" aria-label="Edit this opening">&#9998;</a>
         <form method="post" action="/pulls/delete/{{ o.id }}" onsubmit="return confirm('Delete this opening?')">
           <button class="del" type="submit">&times;</button>
         </form>
@@ -709,6 +733,8 @@
       String(d.getDate()).padStart(2, '0');
     const serverToday = "{{ today }}";
     document.querySelectorAll('input[type=date]').forEach(function (inp) {
+      // data-keep marks a stored date being edited, which must never shift.
+      if (inp.dataset.keep !== undefined) return;
       if (inp.value === serverToday) inp.value = localToday;
     });
   })();
@@ -836,11 +862,39 @@
     return line;
   }
 
-  if (setLines && lineTpl) {
-    document.getElementById('add-line').addEventListener('click', function () {
-      addSetLine().querySelector('select').focus();
+  // Editing a logged pull: one set line, filled from the stored row. Hit counts
+  // are set first so the card-name boxes exist before their names go in.
+  const EDIT_PULL = {{ edit_pull | tojson }};
+
+  function fillSetLine(line, pull) {
+    const val = (col) => line.querySelector('[name$="-' + col + '"]');
+    val('set_name').value = pull.set_name;
+    val('quantity').value = pull.quantity;
+    val('is_pity').checked = !!pull.is_pity;
+    let anyHits = false;
+    line.querySelectorAll('.hits input').forEach(function (inp) {
+      const col = inp.name.replace(/^lines-\d+-/, '');
+      inp.value = pull[col] || 0;
+      if (pull[col]) anyHits = true;
+      inp.dispatchEvent(new Event('input'));
     });
-    addSetLine();
+    Object.entries(pull.cards || {}).forEach(function ([col, names]) {
+      const boxes = line.querySelectorAll('[data-name$="-card_' + col + '"] input');
+      names.forEach((name, k) => { if (boxes[k]) boxes[k].value = name; });
+    });
+    if (anyHits) line.querySelector('.hits-toggle').click();
+    syncSetLines();
+  }
+
+  if (setLines && lineTpl) {
+    const addBtn = document.getElementById('add-line');
+    if (addBtn) {
+      addBtn.addEventListener('click', function () {
+        addSetLine().querySelector('select').focus();
+      });
+    }
+    const first = addSetLine();
+    if (EDIT_PULL) fillSetLine(first, EDIT_PULL);
   }
 
   // Client-side tab switch: show one panel, hide the other. No framework.

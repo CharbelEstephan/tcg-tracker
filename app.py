@@ -324,6 +324,16 @@ def riftbound():
     wins, losses = get_record()
     total = wins + losses
 
+    # ?edit_pull=<id> turns the pull form into an editor for that row.
+    edit = None
+    if request.args.get("edit_pull", "").isdigit():
+        edit = get_pull_for_edit(int(request.args["edit_pull"]))
+        if edit is None:
+            flash("That pull no longer exists.", "error")
+    products = list(options.PRODUCTS)
+    if edit and edit["product"] not in products:
+        products.append(edit["product"])
+
     return render_template(
         "index.html",
         legends=get_known_legends(),
@@ -339,7 +349,8 @@ def riftbound():
         wins=wins,
         losses=losses,
         winrate=round(100 * wins / total, 1) if total else None,
-        products=options.PRODUCTS,
+        products=products,
+        edit_pull=edit,
         hit_types=options.HIT_TYPES,
         total_hit_cols=[c for c, _ in options.TOTAL_HIT_TYPES],
         named_hit_types=options.NAMED_HIT_TYPES,
@@ -417,6 +428,24 @@ def _insert_with_cards(cur, table, row, card_table, fk, card_rows):
             [(new_id, rarity, name) for rarity, name in card_rows],
         )
     return new_id
+
+
+def _update_with_cards(cur, table, row_id, row, card_table, fk, card_rows):
+    """Overwrite one openings/boxes row and replace its named cards wholesale,
+    so an edit leaves exactly the cards that were on the form."""
+    cols = list(row)
+    cur.execute(
+        f"UPDATE {table} SET {', '.join(f'{c} = %s' for c in cols)} "
+        "WHERE id = %s",
+        [row[c] for c in cols] + [row_id],
+    )
+    cur.execute(f"DELETE FROM {card_table} WHERE {fk} = %s", (row_id,))
+    if card_rows:
+        cur.executemany(
+            f"INSERT INTO {card_table} ({fk}, rarity, card_name) "
+            "VALUES (%s, %s, %s)",
+            [(row_id, rarity, name) for rarity, name in card_rows],
+        )
 
 
 def parse_bool(value):
@@ -577,13 +606,12 @@ def pull_line_prefixes(form):
     return [f"lines-{n}-" for n in nums]
 
 
-@app.route("/pulls", methods=["POST"])
-def add_pull():
-    f = request.form
-
-    # Date, product, location, opener and notes are shared by the whole
-    # purchase; set, quantity, pity and hits come from each set line, and each
-    # line becomes its own openings row so per-set rates stay correct.
+def pull_rows_from_form(f):
+    """Turn the pull form into [(openings row, card rows), ...], one per set
+    line that has a set picked. Date, product, location, opener and notes are
+    shared by the whole purchase; set, quantity, pity and hits come from each
+    line, and each line becomes its own openings row so per-set rates stay
+    correct."""
     lines = []
     for p in pull_line_prefixes(f):
         set_name = (f.get(f"{p}set_name") or "").strip()
@@ -601,7 +629,12 @@ def add_pull():
             "notes":       blank_to_none(f.get("notes")),
         }
         lines.append((row, collect_card_names(f, options.NAMED_HIT_TYPES, p)))
+    return lines
 
+
+@app.route("/pulls", methods=["POST"])
+def add_pull():
+    lines = pull_rows_from_form(request.form)
     if not lines:
         flash("Add at least one set line with a set picked.", "error")
         return redirect(url_for("riftbound", _anchor="tab-pulls"))
@@ -625,6 +658,49 @@ def add_pull():
             flash("Tweet posted.", "tweet_ok")
         else:
             flash(f"Tweet not sent: {info}", "tweet_err")
+    return redirect(url_for("riftbound", _anchor="tab-pulls"))
+
+
+def get_pull_for_edit(opening_id):
+    """One openings row plus its named cards, shaped for the edit form's
+    script: JSON-safe values and cards grouped by hit column. None if gone."""
+    with get_conn() as conn:
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT * FROM openings WHERE id = %s", (opening_id,))
+            row = cur.fetchone()
+            if row is None:
+                return None
+            cur.execute("SELECT rarity, card_name FROM opening_cards "
+                        "WHERE opening_id = %s ORDER BY id", (opening_id,))
+            card_rows = cur.fetchall()
+
+    pull = {k: (v.isoformat() if isinstance(v, date) else v)
+            for k, v in dict(row).items()}
+    col_for_label = {label: col for col, label in options.NAMED_HIT_TYPES}
+    cards = defaultdict(list)
+    for rarity, name in card_rows:
+        if rarity in col_for_label:
+            cards[col_for_label[rarity]].append(name)
+    pull["cards"] = dict(cards)
+    return pull
+
+
+@app.route("/pulls/<int:opening_id>/edit", methods=["POST"])
+def edit_pull(opening_id):
+    """Save corrections to a logged pull. Edits never tweet: the purchase was
+    already announced when it was first logged."""
+    lines = pull_rows_from_form(request.form)
+    if len(lines) != 1:
+        flash("An edit needs exactly one set line with a set picked.", "error")
+        return redirect(url_for("riftbound", edit_pull=opening_id,
+                                _anchor="tab-pulls"))
+
+    row, card_rows = lines[0]
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            _update_with_cards(cur, "openings", opening_id, row,
+                               "opening_cards", "opening_id", card_rows)
+    flash("Pull updated. No tweet was sent.", "ok")
     return redirect(url_for("riftbound", _anchor="tab-pulls"))
 
 
