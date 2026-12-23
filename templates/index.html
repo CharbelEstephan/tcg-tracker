@@ -472,6 +472,9 @@
   {% endwith %}
 
   {% set ep = edit_pull %}
+  {# Prefill for the purchase-level fields: the pull being edited, or else
+     what the last submit carried over. #}
+  {% set pf = ep or pull_carry %}
   {% if ep %}
   <div class="edit-banner">
     Editing the {{ ep.set_name }} pull from {{ ep.acquired_on }}. Saving won't tweet.
@@ -486,20 +489,20 @@
       <div class="field">
         <label for="acquired_on">Date <span class="req">*</span></label>
         <input type="date" id="acquired_on" name="acquired_on" required
-               value="{{ ep.acquired_on if ep else today }}" {% if ep %}data-keep{% endif %}>
+               value="{{ pf.acquired_on or today }}" {% if pf.acquired_on %}data-keep{% endif %}>
       </div>
 
       <div class="field">
         <label for="product">Product <span class="req">*</span></label>
         <select id="product" name="product" required>
-          {% for p in products %}<option value="{{ p }}" {% if ep and ep.product == p %}selected{% endif %}>{{ p }}</option>{% endfor %}
+          {% for p in products %}<option value="{{ p }}" {% if pf.product == p %}selected{% endif %}>{{ p }}</option>{% endfor %}
         </select>
       </div>
 
       <div class="field">
         <label for="pull_location">Location</label>
         <input list="l_pull_location" id="pull_location" name="location"
-               value="{{ ep.location or '' if ep else '' }}">
+               value="{{ pf.location or '' }}">
         <datalist id="l_pull_location">
           {% for v in pull_locations %}<option value="{{ v }}">{% endfor %}
         </datalist>
@@ -509,7 +512,7 @@
         <label for="opened_by">Opened / bought for me</label>
         <input list="l_opened_by" id="opened_by" name="opened_by"
                placeholder="Who opened or bought it"
-               value="{{ ep.opened_by or '' if ep else '' }}">
+               value="{{ pf.opened_by or '' }}">
         <datalist id="l_opened_by">
           {% for v in pull_openers %}<option value="{{ v }}">{% endfor %}
         </datalist>
@@ -733,7 +736,8 @@
       String(d.getDate()).padStart(2, '0');
     const serverToday = "{{ today }}";
     document.querySelectorAll('input[type=date]').forEach(function (inp) {
-      // data-keep marks a stored date being edited, which must never shift.
+      // data-keep marks a date the user already chose (a pull being edited,
+      // or one carried over from the last submit), which must never shift.
       if (inp.dataset.keep !== undefined) return;
       if (inp.value === serverToday) inp.value = localToday;
     });

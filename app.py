@@ -330,9 +330,12 @@ def riftbound():
         edit = get_pull_for_edit(int(request.args["edit_pull"]))
         if edit is None:
             flash("That pull no longer exists.", "error")
+    pull_carry = {field: request.args.get(param, "")
+                  for param, field in PULL_CARRY.items()}
     products = list(options.PRODUCTS)
-    if edit and edit["product"] not in products:
-        products.append(edit["product"])
+    for p in (edit["product"] if edit else "", pull_carry["product"]):
+        if p and p not in products:
+            products.append(p)
 
     return render_template(
         "index.html",
@@ -351,6 +354,7 @@ def riftbound():
         winrate=round(100 * wins / total, 1) if total else None,
         products=products,
         edit_pull=edit,
+        pull_carry=pull_carry,
         hit_types=options.HIT_TYPES,
         total_hit_cols=[c for c, _ in options.TOTAL_HIT_TYPES],
         named_hit_types=options.NAMED_HIT_TYPES,
@@ -606,6 +610,24 @@ def pull_line_prefixes(form):
     return [f"lines-{n}-" for n in nums]
 
 
+# Purchase-level pull fields carried into the next blank form (query param ->
+# form field), so a run of purchases logged back-to-back from the same trip
+# doesn't need retyping. Set lines and notes start fresh: they belong to one
+# purchase. Prefixed so they can't collide with the game form's carry params.
+PULL_CARRY = {
+    "pull_date":      "acquired_on",
+    "pull_product":   "product",
+    "pull_location":  "location",
+    "pull_opened_by": "opened_by",
+}
+
+
+def pull_carry_params(form):
+    return {param: form.get(field, "").strip()
+            for param, field in PULL_CARRY.items()
+            if form.get(field, "").strip()}
+
+
 def pull_rows_from_form(f):
     """Turn the pull form into [(openings row, card rows), ...], one per set
     line that has a set picked. Date, product, location, opener and notes are
@@ -635,9 +657,10 @@ def pull_rows_from_form(f):
 @app.route("/pulls", methods=["POST"])
 def add_pull():
     lines = pull_rows_from_form(request.form)
+    carry = pull_carry_params(request.form)
     if not lines:
         flash("Add at least one set line with a set picked.", "error")
-        return redirect(url_for("riftbound", _anchor="tab-pulls"))
+        return redirect(url_for("riftbound", _anchor="tab-pulls", **carry))
 
     opening_ids = []
     with get_conn() as conn:
@@ -658,7 +681,7 @@ def add_pull():
             flash("Tweet posted.", "tweet_ok")
         else:
             flash(f"Tweet not sent: {info}", "tweet_err")
-    return redirect(url_for("riftbound", _anchor="tab-pulls"))
+    return redirect(url_for("riftbound", _anchor="tab-pulls", **carry))
 
 
 def get_pull_for_edit(opening_id):
