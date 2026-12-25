@@ -91,3 +91,7 @@ for every game in a series).
 Schema changes are plain SQL files (`migrate_*.sql`, `seed_*.sql`) run once
 against the Neon database — e.g. via the Neon SQL editor or a one-off script.
 They're written to be idempotent (`IF NOT EXISTS`, `ON CONFLICT DO NOTHING`).
+
+Run a migration **before** pushing the code that needs it: Render auto-deploys
+on push by default, and code that writes a column the database doesn't have yet fails every
+insert to that table. `migrate_price.sql` (price paid per pull) is one of these.

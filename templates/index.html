@@ -518,6 +518,13 @@
         </datalist>
       </div>
 
+      <div class="field">
+        <label for="pull_price" id="pull_price_label">{{ 'Price for this set' if ep else 'Price paid (total)' }}</label>
+        <input type="text" inputmode="decimal" autocomplete="off" id="pull_price" name="price"
+               placeholder="110.00" value="{{ ep.price or '' if ep else '' }}">
+        <p class="hint" id="pull_price_hint">{% if ep %}This row's share of what the purchase cost.{% else %}Optional. Split across set lines by pack count.{% endif %}</p>
+      </div>
+
       <p class="sub sub-row">Sets in this purchase <span class="chip" id="pack-total"></span></p>
 
       <!-- One set line per set in the purchase; each becomes its own openings
@@ -594,7 +601,7 @@
   <h2>Recent</h2>
   <table>
     <tr>
-      <th>Date</th><th>Product</th><th>Qty</th><th>Set</th>
+      <th>Date</th><th>Product</th><th>Qty</th><th>Paid</th><th>Set</th>
       <th>Hits</th><th>By</th><th>Pity</th><th></th>
     </tr>
     {% for o in recent_openings %}
@@ -602,6 +609,7 @@
       <td>{{ o.acquired_on }}</td>
       <td>{{ o.product }}</td>
       <td>{{ o.quantity }}</td>
+      <td>{% if o.price is not none %}${{ '%.2f' | format(o.price) }}{% else %}&mdash;{% endif %}</td>
       <td>{{ o.set_name }}</td>
       <td>{{ o.total_hits }}</td>
       <td>{{ o.opened_by or '—' }}</td>
@@ -615,7 +623,7 @@
       </td>
     </tr>
     {% else %}
-    <tr><td colspan="8" style="color:var(--faint)">No openings logged yet.</td></tr>
+    <tr><td colspan="9" style="color:var(--faint)">No openings logged yet.</td></tr>
     {% endfor %}
   </table>
 
@@ -821,6 +829,7 @@
   // only ever go up (removing a line leaves a gap), which keeps ids unique.
   const setLines = document.getElementById('set-lines');
   const lineTpl = document.getElementById('set-line-tpl');
+  const pullPrice = document.getElementById('pull_price');
   let nextLine = 0;
 
   function syncSetLines() {
@@ -839,9 +848,12 @@
       chip.hidden = hits === 0;
       chip.textContent = hits + ' notable hit' + (hits === 1 ? '' : 's');
     });
+    // With a price entered, also show what that works out to per pack.
+    const price = parseFloat((pullPrice.value || '').replace(/[$,]/g, ''));
+    const perPack = price >= 0 && packs > 0 ? ' \u00b7 $' + (price / packs).toFixed(2) + ' a pack' : '';
     document.getElementById('pack-total').textContent =
       packs + ' pack' + (packs === 1 ? '' : 's') + ' across ' +
-      lines.length + ' set' + (lines.length === 1 ? '' : 's');
+      lines.length + ' set' + (lines.length === 1 ? '' : 's') + perPack;
   }
 
   function addSetLine() {
@@ -896,6 +908,24 @@
       addBtn.addEventListener('click', function () {
         addSetLine().querySelector('select').focus();
       });
+    }
+    pullPrice.addEventListener('input', syncSetLines);
+    // Prize packs are paid for by the event's entry fee, so on a new pull the
+    // price box asks for that instead.
+    if (!EDIT_PULL) {
+      const product = document.getElementById('product');
+      const label = document.getElementById('pull_price_label');
+      const hint = document.getElementById('pull_price_hint');
+      const syncPriceLabel = function () {
+        const prize = product.value.indexOf('Prize') === 0;
+        label.textContent = prize ? 'Entry fee paid' : 'Price paid (total)';
+        hint.textContent = prize
+          ? 'What you paid to play, e.g. 10 for Nexus Night or 20 for Skirmish.'
+          : 'Optional. Split across set lines by pack count.';
+        pullPrice.placeholder = prize ? '10.00' : '110.00';
+      };
+      product.addEventListener('change', syncPriceLabel);
+      syncPriceLabel();
     }
     const first = addSetLine();
     if (EDIT_PULL) fillSetLine(first, EDIT_PULL);

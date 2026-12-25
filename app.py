@@ -3,6 +3,7 @@ import re
 import hmac
 from collections import Counter, defaultdict
 from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
 
 import psycopg2
 import psycopg2.extras
@@ -628,12 +629,48 @@ def pull_carry_params(form):
             if form.get(field, "").strip()}
 
 
+class PullFormError(ValueError):
+    """A pull form value the user needs to fix; the message is shown as-is."""
+
+
+MAX_PRICE = Decimal("999999.99")  # openings.price is NUMERIC(8, 2)
+
+
+def parse_price(raw):
+    """'$1,099.5' -> Decimal('1099.50'); blank -> None."""
+    text = (raw or "").strip().replace("$", "").replace(",", "")
+    if not text:
+        return None
+    try:
+        price = Decimal(text)
+    except InvalidOperation:
+        raise PullFormError(f"Price paid isn't a number: {raw.strip()}")
+    if not price.is_finite() or price < 0 or price > MAX_PRICE:
+        raise PullFormError("Price paid must be between $0 and $999,999.99.")
+    return price.quantize(Decimal("0.01"))
+
+
+def split_price(total, quantities):
+    """Share a purchase's price across its set lines by pack count, in whole
+    cents, so the shares add back up to exactly what was paid. Leftover cents
+    from rounding go to the first lines. None stays None for every line."""
+    if total is None or not quantities:
+        return [None] * len(quantities)
+    cents, packs = int(total * 100), sum(quantities)
+    shares = [cents * q // packs for q in quantities]
+    for i in range(cents - sum(shares)):
+        shares[i % len(shares)] += 1
+    return [Decimal(s) / 100 for s in shares]
+
+
 def pull_rows_from_form(f):
     """Turn the pull form into [(openings row, card rows), ...], one per set
-    line that has a set picked. Date, product, location, opener and notes are
-    shared by the whole purchase; set, quantity, pity and hits come from each
-    line, and each line becomes its own openings row so per-set rates stay
-    correct."""
+    line that has a set picked. Date, product, location, opener, notes and
+    price are shared by the whole purchase (the price split across lines by
+    pack count); set, quantity, pity and hits come from each line, and each
+    line becomes its own openings row so per-set rates stay correct. Raises
+    PullFormError for a value the user has to fix."""
+    price = parse_price(f.get("price"))
     lines = []
     for p in pull_line_prefixes(f):
         set_name = (f.get(f"{p}set_name") or "").strip()
@@ -651,13 +688,20 @@ def pull_rows_from_form(f):
             "notes":       blank_to_none(f.get("notes")),
         }
         lines.append((row, collect_card_names(f, options.NAMED_HIT_TYPES, p)))
+    shares = split_price(price, [row["quantity"] for row, _ in lines])
+    for (row, _), share in zip(lines, shares):
+        row["price"] = share
     return lines
 
 
 @app.route("/pulls", methods=["POST"])
 def add_pull():
-    lines = pull_rows_from_form(request.form)
     carry = pull_carry_params(request.form)
+    try:
+        lines = pull_rows_from_form(request.form)
+    except PullFormError as e:
+        flash(str(e), "error")
+        return redirect(url_for("riftbound", _anchor="tab-pulls", **carry))
     if not lines:
         flash("Add at least one set line with a set picked.", "error")
         return redirect(url_for("riftbound", _anchor="tab-pulls", **carry))
@@ -697,8 +741,13 @@ def get_pull_for_edit(opening_id):
                         "WHERE opening_id = %s ORDER BY id", (opening_id,))
             card_rows = cur.fetchall()
 
-    pull = {k: (v.isoformat() if isinstance(v, date) else v)
-            for k, v in dict(row).items()}
+    def json_safe(v):
+        if isinstance(v, date):
+            return v.isoformat()
+        if isinstance(v, Decimal):
+            return f"{v:.2f}"
+        return v
+    pull = {k: json_safe(v) for k, v in dict(row).items()}
     col_for_label = {label: col for col, label in options.NAMED_HIT_TYPES}
     cards = defaultdict(list)
     for rarity, name in card_rows:
@@ -712,7 +761,12 @@ def get_pull_for_edit(opening_id):
 def edit_pull(opening_id):
     """Save corrections to a logged pull. Edits never tweet: the purchase was
     already announced when it was first logged."""
-    lines = pull_rows_from_form(request.form)
+    try:
+        lines = pull_rows_from_form(request.form)
+    except PullFormError as e:
+        flash(str(e), "error")
+        return redirect(url_for("riftbound", edit_pull=opening_id,
+                                _anchor="tab-pulls"))
     if len(lines) != 1:
         flash("An edit needs exactly one set line with a set picked.", "error")
         return redirect(url_for("riftbound", edit_pull=opening_id,

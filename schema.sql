@@ -80,7 +80,10 @@ CREATE TABLE openings (
     hit_nn_chase    INT NOT NULL DEFAULT 0,
     location      TEXT,
     opened_by     TEXT,
-    notes         TEXT
+    notes         TEXT,
+    -- This row's share of what the purchase cost (split by pack count across
+    -- a multi-set purchase); NULL when no price was entered.
+    price         NUMERIC(8, 2) CHECK (price >= 0)
 );
 
 CREATE INDEX idx_openings_acquired_on ON openings (acquired_on);
