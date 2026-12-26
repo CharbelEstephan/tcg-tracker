@@ -210,6 +210,10 @@
   .edit-link { color: var(--faint); text-decoration: none; padding: 4px 6px; border-radius: 6px; font-size: 15px; transition: color .12s, background .12s; }
   .edit-link:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
   tr.editing td { background: rgba(245, 185, 66, 0.08); }
+  .pull-warn { margin: 4px 0 14px; padding: 12px 14px; border-radius: 10px; font-size: 13.5px; color: var(--gold); background: rgba(245, 185, 66, 0.12); box-shadow: inset 0 0 0 1px rgba(245, 185, 66, 0.3); }
+  .pull-warn ul { margin: 6px 0 6px 18px; padding: 0; color: var(--ink); }
+  .pull-warn li { margin: 2px 0; }
+  .pull-warn-hint { color: var(--faint); font-size: 12.5px; }
   .bundle-chip { margin-left: 6px; color: var(--accent); font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 12%, transparent); white-space: nowrap; }
   .pity { color: var(--gold); font-weight: 700; font-size: 11px; padding: 3px 10px; border-radius: 999px; background: rgba(245, 185, 66, 0.14); box-shadow: inset 0 0 0 1px rgba(245, 185, 66, 0.3); }
   .leader { font-weight: 500; }
@@ -483,7 +487,7 @@
   </div>
   {% endif %}
 
-  <form class="card" method="post"
+  <form class="card" method="post" id="pull-form"
         action="{{ url_for('edit_pull', opening_id=ep.id) if ep else '/pulls' }}">
     <div class="grid">
 
@@ -542,7 +546,12 @@
       </div>
 
     </div>
-    <button type="submit">{{ 'Save changes' if ep else 'Log opening' }}</button>
+    <div class="pull-warn" id="pull-warn" hidden>
+      <strong>Double-check before saving</strong>
+      <ul></ul>
+      <span class="pull-warn-hint">Fix anything that's off, or save it as is if it's right.</span>
+    </div>
+    <button type="submit" id="pull-submit">{{ 'Save changes' if ep else 'Log opening' }}</button>
   </form>
 
   <!-- Set line template. __i__ is swapped for a unique line number, so every
@@ -930,6 +939,85 @@
     }
     const first = addSetLine();
     if (EDIT_PULL) fillSetLine(first, EDIT_PULL);
+  }
+
+  // Sanity warnings: the first submit with something unusual stops and lists
+  // it; submitting again unchanged saves anyway. Thresholds come from the
+  // logged history (never more than 1 notable hit or Leader per pack, up to
+  // 3 Rares, Vaults always 6). Any edit to the form clears the warning.
+  const pullForm = document.getElementById('pull-form');
+  if (pullForm) {
+    const warnBox = document.getElementById('pull-warn');
+    const submitBtn = document.getElementById('pull-submit');
+    const submitLabel = submitBtn.textContent;
+    const NOTABLE = {{ total_hit_cols | tojson }};
+    let warnedFor = null;
+
+    const num = function (line, col) {
+      const el = line.querySelector('[name$="-' + col + '"]');
+      return el ? (parseInt(el.value, 10) || 0) : 0;
+    };
+    const plural = function (n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); };
+
+    const pullWarnings = function () {
+      const out = [];
+      const product = pullForm.querySelector('[name=product]').value;
+      const lines = Array.from(pullForm.querySelectorAll('.set-line')).filter(function (l) {
+        return l.querySelector('select[name$="-set_name"]').value;
+      });
+      const date = pullForm.querySelector('[name=acquired_on]').value;
+      const now = new Date();
+      const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' +
+        String(now.getDate()).padStart(2, '0');
+      if (date && date > today) out.push('The date ' + date + ' is in the future.');
+      let packs = 0;
+      lines.forEach(function (line) {
+        const set = line.querySelector('select[name$="-set_name"]').value;
+        const who = lines.length > 1 ? set + ': ' : '';
+        const q = Math.max(num(line, 'quantity'), 1);
+        packs += q;
+        const leaders = num(line, 'hit_leader'), dbl = num(line, 'hit_dbl_leader');
+        if (leaders > q + dbl) out.push(who + plural(leaders, 'Leader') + ' from ' + plural(q, 'pack') + '. Should one be a Double Leader?');
+        if (dbl > q) out.push(who + plural(dbl, 'Double Leader') + ' from ' + plural(q, 'pack') + '.');
+        const rares = num(line, 'hit_rare');
+        if (rares > 3 * q) out.push(who + plural(rares, 'Rare') + ' from ' + plural(q, 'pack') + ', more than 3 a pack.');
+        const notable = NOTABLE.reduce(function (t, c) { return t + num(line, c); }, 0);
+        if (notable > q) out.push(who + plural(notable, 'notable hit') + ' from ' + plural(q, 'pack') + '. You\'ve never logged more than 1 a pack.');
+        if (num(line, 'hit_nn_chase') && product !== 'Prize Nexus Night Pack') out.push(who + 'Nexus Night Chase on a ' + product + ', not a Prize Nexus Night Pack.');
+        const big = num(line, 'hit_ultimate') ? 'an Ultimate' : num(line, 'hit_signature') ? 'a Signature' : '';
+        if (big) out.push(who + 'You logged ' + big + '! Make sure it\'s right before it tweets.');
+        if (product === 'Vault' && q % 6) out.push(who + 'A Vault holds 6 packs, but the quantity is ' + q + '.');
+      });
+      const price = parseFloat((pullPrice.value || '').replace(/[$,]/g, ''));
+      if (price > 0 && packs && price / packs > 25) out.push('$' + (price / packs).toFixed(2) + ' a pack. Is the price right?');
+      return out;
+    };
+
+    const clearWarn = function () {
+      warnedFor = null;
+      warnBox.hidden = true;
+      submitBtn.textContent = submitLabel;
+    };
+    pullForm.addEventListener('input', clearWarn);
+    pullForm.addEventListener('change', clearWarn);
+    pullForm.addEventListener('click', function (e) {
+      if (e.target.closest('.chip, .ghost-btn, .add-line')) clearWarn();
+    });
+
+    pullForm.addEventListener('submit', function (e) {
+      const warnings = pullWarnings();
+      const key = warnings.join('\n');
+      if (!warnings.length || warnedFor === key) return;
+      e.preventDefault();
+      warnedFor = key;
+      const ul = warnBox.querySelector('ul');
+      ul.replaceChildren.apply(ul, warnings.map(function (w) {
+        const li = document.createElement('li'); li.textContent = w; return li;
+      }));
+      warnBox.hidden = false;
+      submitBtn.textContent = 'Save anyway';
+      warnBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
   }
 
   // Client-side tab switch: show one panel, hide the other. No framework.
