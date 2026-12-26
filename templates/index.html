@@ -210,6 +210,7 @@
   .edit-link { color: var(--faint); text-decoration: none; padding: 4px 6px; border-radius: 6px; font-size: 15px; transition: color .12s, background .12s; }
   .edit-link:hover { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
   tr.editing td { background: rgba(245, 185, 66, 0.08); }
+  .bundle-chip { margin-left: 6px; color: var(--accent); font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 12%, transparent); white-space: nowrap; }
   .pity { color: var(--gold); font-weight: 700; font-size: 11px; padding: 3px 10px; border-radius: 999px; background: rgba(245, 185, 66, 0.14); box-shadow: inset 0 0 0 1px rgba(245, 185, 66, 0.3); }
   .leader { font-weight: 500; }
   .doms { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
@@ -477,7 +478,7 @@
   {% set pf = ep or pull_carry %}
   {% if ep %}
   <div class="edit-banner">
-    Editing the {{ ep.set_name }} pull from {{ ep.acquired_on }}. Saving won't tweet.
+    <span>Editing the {{ ep.set_name }} pull from {{ ep.acquired_on }}.{% if ep.purchase_sets > 1 %} It's 1 of {{ ep.purchase_sets }} sets from one purchase{% if ep.purchase_price %} (${{ ep.purchase_price }} total){% endif %}; this edits only this set.{% endif %} Saving won't tweet.</span>
     <a href="{{ url_for('riftbound', _anchor='tab-pulls') }}">Cancel</a>
   </div>
   {% endif %}
@@ -607,9 +608,9 @@
     {% for o in recent_openings %}
     <tr {% if ep and ep.id == o.id %}class="editing"{% endif %}>
       <td>{{ o.acquired_on }}</td>
-      <td>{{ o.product }}</td>
+      <td>{{ o.product }}{% if o.purchase_sets and o.purchase_sets > 1 %}<span class="bundle-chip" title="Logged together: one purchase, {{ o.purchase_sets }} sets">{{ o.purchase_sets }} sets</span>{% endif %}</td>
       <td>{{ o.quantity }}</td>
-      <td>{% if o.price is not none %}${{ '%.2f' | format(o.price) }}{% else %}&mdash;{% endif %}</td>
+      <td{% if o.price is not none and o.purchase_sets and o.purchase_sets > 1 and o.purchase_price is not none %} title="This set's share of ${{ '%.2f' | format(o.purchase_price) }} total"{% endif %}>{% if o.price is not none %}${{ '%.2f' | format(o.price) }}{% else %}&mdash;{% endif %}</td>
       <td>{{ o.set_name }}</td>
       <td>{{ o.total_hits }}</td>
       <td>{{ o.opened_by or '—' }}</td>

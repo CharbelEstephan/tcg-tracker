@@ -233,9 +233,17 @@ def get_recent_openings(limit=15):
     total = " + ".join(col for col, _ in options.TOTAL_HIT_TYPES)
     with get_conn() as conn:
         with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            # purchase_sets / purchase_price describe the whole purchase each
+            # row came from, so a multi-set buy can show as one.
             cur.execute(
-                f"SELECT *, ({total}) AS total_hits FROM openings "
-                "ORDER BY acquired_on DESC, id DESC LIMIT %s",
+                f"SELECT o.*, ({total}) AS total_hits, "
+                "p.sets AS purchase_sets, p.price AS purchase_price "
+                "FROM openings o JOIN ("
+                "  SELECT COALESCE(purchase_id, id) AS pid, COUNT(*) AS sets,"
+                "         SUM(price) AS price"
+                "  FROM openings GROUP BY 1"
+                ") p ON p.pid = COALESCE(o.purchase_id, o.id) "
+                "ORDER BY o.acquired_on DESC, o.id DESC LIMIT %s",
                 (limit,),
             )
             return cur.fetchall()
@@ -713,6 +721,7 @@ def add_pull():
                 opening_ids.append(_insert_with_cards(
                     cur, "openings", row, "opening_cards", "opening_id",
                     card_rows))
+            link_purchase(cur, opening_ids)
 
     if len(opening_ids) == 1:
         ok, info = maybe_tweet_pull(opening_ids[0])
@@ -728,6 +737,13 @@ def add_pull():
     return redirect(url_for("riftbound", _anchor="tab-pulls", **carry))
 
 
+def link_purchase(cur, opening_ids):
+    """Mark rows inserted from one submit as one purchase: they all share the
+    first row's id as purchase_id (a single row points at itself)."""
+    cur.execute("UPDATE openings SET purchase_id = %s WHERE id = ANY(%s)",
+                (opening_ids[0], list(opening_ids)))
+
+
 def get_pull_for_edit(opening_id):
     """One openings row plus its named cards, shaped for the edit form's
     script: JSON-safe values and cards grouped by hit column. None if gone."""
@@ -740,6 +756,10 @@ def get_pull_for_edit(opening_id):
             cur.execute("SELECT rarity, card_name FROM opening_cards "
                         "WHERE opening_id = %s ORDER BY id", (opening_id,))
             card_rows = cur.fetchall()
+            cur.execute("SELECT COUNT(*), SUM(price) FROM openings "
+                        "WHERE COALESCE(purchase_id, id) = %s",
+                        (row["purchase_id"] or row["id"],))
+            purchase_sets, purchase_price = cur.fetchone()
 
     def json_safe(v):
         if isinstance(v, date):
@@ -748,6 +768,8 @@ def get_pull_for_edit(opening_id):
             return f"{v:.2f}"
         return v
     pull = {k: json_safe(v) for k, v in dict(row).items()}
+    pull["purchase_sets"] = purchase_sets
+    pull["purchase_price"] = json_safe(purchase_price)
     col_for_label = {label: col for col, label in options.NAMED_HIT_TYPES}
     cards = defaultdict(list)
     for rarity, name in card_rows:
@@ -993,6 +1015,7 @@ def api_add_pull():
             opening_id = _insert_with_cards(cur, "openings", row,
                                             "opening_cards", "opening_id",
                                             card_rows)
+            link_purchase(cur, [opening_id])
             api_util.record_submission(cur, client_id, opening_id)
 
     # Tweet only after the insert has committed, same as the web form.

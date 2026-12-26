@@ -83,9 +83,13 @@ CREATE TABLE openings (
     notes         TEXT,
     -- This row's share of what the purchase cost (split by pack count across
     -- a multi-set purchase); NULL when no price was entered.
-    price         NUMERIC(8, 2) CHECK (price >= 0)
+    price         NUMERIC(8, 2) CHECK (price >= 0),
+    -- Shared by the rows of one purchase (the first row's id); a single-set
+    -- purchase points at itself.
+    purchase_id   INT
 );
 
+CREATE INDEX idx_openings_purchase_id ON openings (purchase_id);
 CREATE INDEX idx_openings_acquired_on ON openings (acquired_on);
 
 
