@@ -25,6 +25,18 @@ that Grafana reads from.
 
    Open http://localhost:5001
 
+## Tests
+
+    pip install -r requirements-dev.txt
+    python -m pytest
+
+The tests run the real app against an in-memory fake database
+(`tests/fakedb.py`), so they never touch Neon and never post a tweet. They
+cover logging pulls (multi-set, the iPhone API), editing, the form carry-over,
+price splitting, purchase linking, and tweet wording. If you change a query the
+pull code sends, the fake database fails loudly until it learns the new one.
+The browser-side sanity warnings aren't covered.
+
 ## Notes
 
 - Port 5001, not 5000, to stay clear of AirPlay Receiver on macOS.
